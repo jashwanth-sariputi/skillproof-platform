@@ -1,0 +1,589 @@
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+enum Role {
+  CANDIDATE
+  RECRUITER
+  ADMIN
+}
+
+enum ChallengeDifficulty {
+  BEGINNER
+  INTERMEDIATE
+  ADVANCED
+  EXPERT
+}
+
+enum SubmissionStatus {
+  PENDING
+  QUEUED
+  RUNNING
+  COMPLETED
+  FAILED
+  EVALUATED
+}
+
+enum EvidenceSourceType {
+  CODING_ASSESSMENT
+  PROJECT_EVALUATION
+  GITHUB_ANALYSIS
+  AI_VIVA
+  CODE_QUALITY
+}
+
+enum CredentialStatus {
+  ISSUED
+  VERIFIED
+  REVOKED
+  EXPIRED
+}
+
+enum InvitationStatus {
+  PENDING
+  ACCEPTED
+  DECLINED
+  EXPIRED
+}
+
+enum AppealStatus {
+  PENDING
+  IN_REVIEW
+  APPROVED
+  REJECTED
+}
+
+// -------------------------------------------------------------
+// USER & PROFILES
+// -------------------------------------------------------------
+
+model User {
+  id              String            @id @default(uuid())
+  email           String            @unique
+  passwordHash    String
+  role            Role              @default(CANDIDATE)
+  firstName       String
+  lastName        String
+  isEmailVerified Boolean           @default(false)
+  avatarUrl       String?
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+
+  candidate       CandidateProfile?
+  recruiter       RecruiterProfile?
+  auditLogs       AuditLog[]
+  notifications   Notification[]
+
+  @@index([email])
+}
+
+model CandidateProfile {
+  id               String          @id @default(uuid())
+  userId           String          @unique
+  user             User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  headline         String?
+  bio              String?
+  githubUsername   String?
+  careerGoals      String[]        @default([])
+  targetSkills     String[]        @default([])
+  profileComplete  Int             @default(30)
+  isPublic         Boolean         @default(true)
+  createdAt        DateTime        @default(now())
+  updatedAt        DateTime        @updatedAt
+
+  submissions      Submission[]
+  assessmentSessions AssessmentSession[]
+  githubAccounts   GithubAccount[]
+  repositories     GithubRepository[]
+  skillProfiles    SkillProfile[]
+  evidences        SkillEvidence[]
+  credentials      Credential[]
+  matches          CandidateMatch[]
+  invitations      AssessmentInvitation[]
+  appeals          Appeal[]
+
+  @@index([userId])
+}
+
+model RecruiterProfile {
+  id          String    @id @default(uuid())
+  userId      String    @unique
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  companyId   String?
+  company     Company?  @relation(fields: [companyId], references: [id])
+  title       String?
+  department  String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([userId])
+  @@index([companyId])
+}
+
+model Company {
+  id          String             @id @default(uuid())
+  name        String
+  domain      String?
+  logoUrl     String?
+  description String?
+  website     String?
+  createdAt   DateTime           @default(now())
+  updatedAt   DateTime           @updatedAt
+
+  recruiters  RecruiterProfile[]
+  jobRoles    JobRole[]
+  invitations AssessmentInvitation[]
+}
+
+// -------------------------------------------------------------
+// SKILL ONTOLOGY & GRAPH
+// -------------------------------------------------------------
+
+model Skill {
+  id          String              @id @default(uuid())
+  name        String              @unique
+  slug        String              @unique
+  category    String
+  description String?
+  iconUrl     String?
+  createdAt   DateTime            @default(now())
+  updatedAt   DateTime            @updatedAt
+
+  parents     SkillRelationship[] @relation("ChildSkills")
+  children    SkillRelationship[] @relation("ParentSkills")
+  challenges  Challenge[]
+  skillProfiles SkillProfile[]
+  evidences   SkillEvidence[]
+  jobRequirements JobSkillRequirement[]
+
+  @@index([category])
+  @@index([slug])
+}
+
+model SkillRelationship {
+  id          String   @id @default(uuid())
+  parentId    String
+  parent      Skill    @relation("ParentSkills", fields: [parentId], references: [id], onDelete: Cascade)
+  childId     String
+  child       Skill    @relation("ChildSkills", fields: [childId], references: [id], onDelete: Cascade)
+  weight      Float    @default(1.0)
+  type        String   @default("PREREQUISITE") // PREREQUISITE, RELATED, SUB_SKILL
+  createdAt   DateTime @default(now())
+
+  @@unique([parentId, childId])
+}
+
+// -------------------------------------------------------------
+// CHALLENGES & CODING ASSESSMENTS
+// -------------------------------------------------------------
+
+model Challenge {
+  id              String              @id @default(uuid())
+  title           String
+  slug            String              @unique
+  skillId         String
+  skill           Skill               @relation(fields: [skillId], references: [id])
+  difficulty      ChallengeDifficulty @default(INTERMEDIATE)
+  description     String
+  templateCode    Json                // e.g. { "python": "...", "javascript": "..." }
+  isPublished     Boolean             @default(false)
+  createdBy       String?
+  createdAt       DateTime            @default(now())
+  updatedAt       DateTime            @updatedAt
+
+  versions        ChallengeVersion[]
+  submissions     Submission[]
+
+  @@index([skillId])
+  @@index([difficulty])
+}
+
+model ChallengeVersion {
+  id           String              @id @default(uuid())
+  challengeId  String
+  challenge    Challenge           @relation(fields: [challengeId], references: [id], onDelete: Cascade)
+  version      Int                 @default(1)
+  rubric       Json
+  changeNotes  String?
+  createdAt    DateTime            @default(now())
+
+  testCases    ChallengeTestCase[]
+
+  @@unique([challengeId, version])
+}
+
+model ChallengeTestCase {
+  id          String           @id @default(uuid())
+  versionId   String
+  version     ChallengeVersion @relation(fields: [versionId], references: [id], onDelete: Cascade)
+  input       String
+  expected    String
+  isHidden    Boolean          @default(false)
+  timeLimitMs Int              @default(2000)
+  memoryLimitMb Int            @default(128)
+  createdAt   DateTime         @default(now())
+
+  @@index([versionId])
+}
+
+model Assessment {
+  id          String               @id @default(uuid())
+  title       String
+  description String?
+  skillIds    String[]
+  timeLimitMin Int                 @default(60)
+  passScore   Float                @default(70.0)
+  createdAt   DateTime             @default(now())
+  updatedAt   DateTime             @updatedAt
+
+  sessions    AssessmentSession[]
+  invitations AssessmentInvitation[]
+}
+
+model AssessmentSession {
+  id          String             @id @default(uuid())
+  assessmentId String
+  assessment  Assessment         @relation(fields: [assessmentId], references: [id])
+  candidateId String
+  candidate   CandidateProfile   @relation(fields: [candidateId], references: [id])
+  startedAt   DateTime           @default(now())
+  endedAt     DateTime?
+  score       Float?
+  isPassed    Boolean            @default(false)
+  createdAt   DateTime           @default(now())
+
+  submissions Submission[]
+
+  @@index([candidateId])
+  @@index([assessmentId])
+}
+
+// -------------------------------------------------------------
+// SUBMISSIONS & CODE EVALUATION
+// -------------------------------------------------------------
+
+model Submission {
+  id               String            @id @default(uuid())
+  candidateId      String
+  candidate        CandidateProfile  @relation(fields: [candidateId], references: [id])
+  challengeId      String
+  challenge        Challenge         @relation(fields: [challengeId], references: [id])
+  sessionId        String?
+  session          AssessmentSession? @relation(fields: [sessionId], references: [id])
+  language         String
+  code             String
+  status           SubmissionStatus  @default(PENDING)
+  score            Float?
+  isAuthentic      Boolean           @default(true)
+  similarityScore  Float?            @default(0.0)
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
+
+  executionResult  ExecutionResult?
+  evaluationResult EvaluationResult?
+  evidences        SkillEvidence[]
+
+  @@index([candidateId])
+  @@index([challengeId])
+  @@index([status])
+}
+
+model ExecutionResult {
+  id              String     @id @default(uuid())
+  submissionId    String     @unique
+  submission      Submission @relation(fields: [submissionId], references: [id], onDelete: Cascade)
+  passedCount     Int        @default(0)
+  totalCount      Int        @default(0)
+  executionTimeMs Float      @default(0)
+  memoryUsedKb    Float      @default(0)
+  stdout          String?
+  stderr          String?
+  errorLogs       String?
+  createdAt       DateTime   @default(now())
+}
+
+model EvaluationResult {
+  id              String                @id @default(uuid())
+  submissionId    String                @unique
+  submission      Submission            @relation(fields: [submissionId], references: [id], onDelete: Cascade)
+  overallScore    Float
+  confidenceScore Float                 @default(0.85)
+  feedback        String
+  breakdownJson   Json
+  createdAt       DateTime              @default(now())
+
+  criteria        EvaluationCriterion[]
+}
+
+model EvaluationCriterion {
+  id           String           @id @default(uuid())
+  evaluationId String
+  evaluation   EvaluationResult @relation(fields: [evaluationId], references: [id], onDelete: Cascade)
+  name         String           // Functional Correctness, Code Quality, Algorithmic Efficiency, Security
+  weight       Float            @default(1.0)
+  score        Float
+  feedback     String?
+  createdAt    DateTime         @default(now())
+
+  @@index([evaluationId])
+}
+
+// -------------------------------------------------------------
+// GITHUB & PROJECT EVIDENCE
+// -------------------------------------------------------------
+
+model GithubAccount {
+  id          String             @id @default(uuid())
+  candidateId String
+  candidate   CandidateProfile   @relation(fields: [candidateId], references: [id], onDelete: Cascade)
+  githubId    String             @unique
+  username    String
+  accessToken String?
+  profileData Json?
+  createdAt   DateTime           @default(now())
+
+  @@index([candidateId])
+}
+
+model GithubRepository {
+  id              String             @id @default(uuid())
+  candidateId     String
+  candidate       CandidateProfile   @relation(fields: [candidateId], references: [id], onDelete: Cascade)
+  repoName        String
+  repoUrl         String
+  primaryLanguage String?
+  languagesJson   Json?
+  commitCount     Int                @default(0)
+  codeQualityScore Float?
+  complexityScore Float?
+  isVerifiedOwner Boolean            @default(false)
+  createdAt       DateTime           @default(now())
+
+  projectEvidences ProjectEvidence[]
+
+  @@index([candidateId])
+}
+
+model ProjectEvidence {
+  id           String           @id @default(uuid())
+  repositoryId String
+  repository   GithubRepository @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  analysisJson Json
+  astSummary   Json?
+  architectureSummary String?
+  createdAt    DateTime         @default(now())
+}
+
+// -------------------------------------------------------------
+// EVIDENCE-BASED SKILL INTELLIGENCE ENGINE (ESIE)
+// -------------------------------------------------------------
+
+model SkillProfile {
+  id                 String             @id @default(uuid())
+  candidateId        String
+  candidate          CandidateProfile   @relation(fields: [candidateId], references: [id], onDelete: Cascade)
+  skillId            String
+  skill              Skill              @relation(fields: [skillId], references: [id])
+  proficiencyScore   Float              @default(0)   // 0 - 100
+  confidenceScore    Float              @default(0)   // 0.0 - 1.0
+  evidenceCount      Int                @default(0)
+  lastAssessedAt     DateTime?
+  historicalTrend    Json?              // historical changes
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+
+  history            SkillAssessmentHistory[]
+
+  @@unique([candidateId, skillId])
+  @@index([candidateId])
+  @@index([skillId])
+}
+
+model SkillEvidence {
+  id              String             @id @default(uuid())
+  candidateId     String
+  candidate       CandidateProfile   @relation(fields: [candidateId], references: [id], onDelete: Cascade)
+  skillId         String
+  skill           Skill              @relation(fields: [skillId], references: [id])
+  submissionId    String?
+  submission      Submission?        @relation(fields: [submissionId], references: [id])
+  sourceType      EvidenceSourceType
+  score           Float              // 0 - 100
+  weight          Float              @default(1.0)
+  qualityRating   Float              @default(0.8) // 0.1 - 1.0
+  explanationJson Json
+  recencyDate     DateTime           @default(now())
+  createdAt       DateTime           @default(now())
+
+  @@index([candidateId, skillId])
+}
+
+model SkillAssessmentHistory {
+  id             String       @id @default(uuid())
+  profileId      String
+  profile        SkillProfile @relation(fields: [profileId], references: [id], onDelete: Cascade)
+  scoreBefore    Float
+  scoreAfter     Float
+  reason         String
+  recordedAt     DateTime     @default(now())
+
+  @@index([profileId])
+}
+
+// -------------------------------------------------------------
+// VERIFIABLE DIGITAL CREDENTIALS
+// -------------------------------------------------------------
+
+model Credential {
+  id             String           @id @default(uuid())
+  identifier     String           @unique // Unique credential hash or UUID
+  candidateId    String
+  candidate      CandidateProfile @relation(fields: [candidateId], references: [id])
+  title          String
+  skillName      String
+  proficiencyLevel String         // Foundational, Proficient, Advanced, Expert
+  score          Float
+  confidence     Float
+  status         CredentialStatus @default(ISSUED)
+  issuedAt       DateTime         @default(now())
+  expiresAt      DateTime?
+  signature      String           // Ed25519 digital signature
+  issuerDid      String           // did:skillproof:...
+  canonicalPayload Json           // Canonical JSON payload used for signature
+
+  events         CredentialEvent[]
+
+  @@index([identifier])
+  @@index([candidateId])
+}
+
+model CredentialEvent {
+  id           String     @id @default(uuid())
+  credentialId String
+  credential   Credential @relation(fields: [credentialId], references: [id], onDelete: Cascade)
+  action       String     // ISSUED, VERIFIED, REVOKED
+  actor        String
+  metadata     Json?
+  timestamp    DateTime   @default(now())
+
+  @@index([credentialId])
+}
+
+// -------------------------------------------------------------
+// RECRUITMENT & CANDIDATE MATCHING
+// -------------------------------------------------------------
+
+model JobRole {
+  id          String                @id @default(uuid())
+  companyId   String
+  company     Company               @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  title       String
+  description String
+  location    String?
+  isActive    Boolean               @default(true)
+  createdAt   DateTime              @default(now())
+  updatedAt   DateTime              @updatedAt
+
+  requirements JobSkillRequirement[]
+  matches      CandidateMatch[]
+
+  @@index([companyId])
+}
+
+model JobSkillRequirement {
+  id          String   @id @default(uuid())
+  jobId       String
+  job         JobRole  @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  skillId     String
+  skill       Skill    @relation(fields: [skillId], references: [id])
+  minScore    Float    @default(60.0)
+  isMandatory Boolean  @default(true)
+  weight      Float    @default(1.0)
+  createdAt   DateTime @default(now())
+
+  @@unique([jobId, skillId])
+}
+
+model CandidateMatch {
+  id           String           @id @default(uuid())
+  jobId        String
+  job          JobRole          @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  candidateId  String
+  candidate    CandidateProfile @relation(fields: [candidateId], references: [id], onDelete: Cascade)
+  matchScore   Float            // 0 - 100 explainable fit
+  breakdownJson Json
+  status       String           @default("DISCOVERED") // DISCOVERED, SHORTLISTED, INVITED, HIRED
+  createdAt    DateTime         @default(now())
+
+  @@unique([jobId, candidateId])
+  @@index([jobId])
+  @@index([candidateId])
+}
+
+model AssessmentInvitation {
+  id           String           @id @default(uuid())
+  companyId    String
+  company      Company          @relation(fields: [companyId], references: [id])
+  candidateId  String
+  candidate    CandidateProfile @relation(fields: [candidateId], references: [id])
+  assessmentId String
+  assessment   Assessment       @relation(fields: [assessmentId], references: [id])
+  status       InvitationStatus @default(PENDING)
+  expiresAt    DateTime
+  createdAt    DateTime         @default(now())
+
+  @@index([candidateId])
+  @@index([companyId])
+}
+
+// -------------------------------------------------------------
+// INTEGRITY, APPEALS, AUDIT & NOTIFICATIONS
+// -------------------------------------------------------------
+
+model Appeal {
+  id          String       @id @default(uuid())
+  candidateId String
+  candidate   CandidateProfile @relation(fields: [candidateId], references: [id])
+  targetType  String       // SUBMISSION, CREDENTIAL, PLAGIARISM_FLAG
+  targetId    String
+  reason      String
+  status      AppealStatus @default(PENDING)
+  reviewerNote String?
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+
+  @@index([candidateId])
+}
+
+model AuditLog {
+  id         String   @id @default(uuid())
+  userId     String?
+  user       User?    @relation(fields: [userId], references: [id])
+  action     String
+  entityType String
+  entityId   String?
+  details    Json?
+  ipAddress  String?
+  timestamp  DateTime @default(now())
+
+  @@index([userId])
+  @@index([action])
+}
+
+model Notification {
+  id        String   @id @default(uuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title     String
+  message   String
+  isRead    Boolean  @default(false)
+  link      String?
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+}

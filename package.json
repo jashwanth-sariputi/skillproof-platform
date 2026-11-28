@@ -1,0 +1,27 @@
+{
+  "name": "skillproof-platform",
+  "version": "1.0.0",
+  "description": "SkillProof - AI-Powered Skill Verification and Talent Intelligence Platform",
+  "private": true,
+  "scripts": {
+    "dev:backend": "cd backend && npm run start:dev",
+    "dev:frontend": "cd frontend && npm run dev",
+    "dev:ai": "cd ai-service && uvicorn main:app --reload --port 8000",
+    "prisma:generate": "cd backend && npx prisma generate",
+    "prisma:migrate": "cd backend && npx prisma migrate dev",
+    "prisma:seed": "cd backend && npx prisma db seed",
+    "docker:up": "docker-compose up -d",
+    "docker:down": "docker-compose down"
+  },
+  "keywords": [
+    "skill-verification",
+    "ai",
+    "talent-intelligence",
+    "nextjs",
+    "nestjs",
+    "fastapi",
+    "prisma"
+  ],
+  "author": "SkillProof Team",
+  "license": "MIT"
+}
